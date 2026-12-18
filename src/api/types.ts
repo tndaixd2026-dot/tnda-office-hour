@@ -231,6 +231,8 @@ export interface Teacher {
   id: number;
   name: string;
   active: boolean;
+  /** the shared account (叁式): sees every session, is never in one */
+  team?: boolean;
   /** their Google Meet room */
   room: string | null;
 }

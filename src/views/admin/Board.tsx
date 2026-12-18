@@ -224,19 +224,60 @@ function BoardView({ st, reload }: { st: AdminState; reload: () => void }) {
     reload();
   }
 
-  /** Put a group in its fixed slot by hand (e.g. it asked the admins after the deadline). */
-  async function place(r: Row) {
-    if (!r.fixed) return;
-    const ok = await confirm({
-      title: `幫${groupName(st.groups, r.g.id)}排進固定時段？`,
-      body: `${dayLabel(r.fixed.d)} ${timeRange(r.fixed.t, mins)} · ${tName(r.fixed.teacher)}。這組和業師會立刻看到`,
-      ok: '排進去',
+  /** Put a group in any hour with any PM by hand: it asked the admins after
+   *  the deadline, or it agreed on another time with its PM. The group can
+   *  still fill in what it wants to discuss until the deadline. */
+  async function arrange(r: Row) {
+    const teachers = st.teachers.filter((t) => t.active && !t.team);
+    const days = [1, 2, 3, 4, 5, 6, 7].map((i) => dayOfWeek(week!.start, i)).filter((d) => d >= nowStamp.slice(0, 10));
+    if (!days.length || !teachers.length) return;
+    const start = r.fixed && days.includes(r.fixed.d) && !r.holiday ? r.fixed : null;
+    const pick = await openDialog<{ teacher: number; d: string; t: string }>('安排時間', (close) => (
+      <ArrangeForm
+        title={`幫${groupName(st.groups, r.g.id)}安排時間`}
+        teachers={teachers}
+        days={days}
+        initial={{
+          teacher: start?.teacher ?? (teachers.some((t) => t.id === r.g.teacher_id) ? r.g.teacher_id! : teachers[0].id),
+          d: start?.d ?? days[0],
+          t: start?.t ?? r.fixed?.t ?? '10:00',
+        }}
+        open={open}
+        close={close}
+      />
+    ));
+    if (!pick) return;
+    const payload = { p_week: st.week_id, p_group: r.g.id, p_teacher: pick.teacher, p_d: pick.d, p_t: pick.t };
+    let issues: string | null = null;
+    let a = await run('place', () => call('oh_admin_assign', payload), {
+      onError: (e) => {
+        if (e.code !== 'NEEDS_FORCE') return false;
+        issues = e.detail;
+        return true;
+      },
     });
-    if (!ok) return;
-    const a = await run('place', () =>
-      call('oh_admin_assign', { p_week: st.week_id, p_group: r.g.id, p_teacher: r.fixed!.teacher, p_d: r.fixed!.d, p_t: r.fixed!.t, p_force: true }),
-    );
-    if (a) await run('place', () => call('oh_admin_publish', { p_week: st.week_id }), { ok: '已排定' });
+    if (!a && issues) {
+      // only the rules this deliberate choice breaks are worth a second look
+      const list = (issues as string).split(',').filter((x) => x !== 'OFF_HOURS').map((x) => ISSUE[x] ?? x);
+      const ok =
+        !list.length ||
+        (await confirm({
+          title: '這樣安排會打破規則',
+          body: (
+            <>
+              <ul style={{ margin: '0px', paddingLeft: '18px' }}>
+                {list.map((x) => (
+                  <li key={x}>{x}</li>
+                ))}
+              </ul>
+              <p>如果已經和業師確認過，仍然可以安排</p>
+            </>
+          ),
+          ok: '仍要安排',
+        }));
+      if (ok) a = await run('place', () => call('oh_admin_assign', { ...payload, p_force: true }));
+    }
+    if (a) await run('place', () => call('oh_admin_publish', { p_week: st.week_id }), { ok: '已排定，學生和業師會即時看到' });
     reload();
   }
 
@@ -344,7 +385,8 @@ function BoardView({ st, reload }: { st: AdminState; reload: () => void }) {
               onSubstitute={substitute}
               onReschedule={reschedule}
               onCancel={cancelSession}
-              onPlace={place}
+              onPlace={arrange}
+              canPlace={addDays(week.start, 6) >= nowStamp.slice(0, 10)}
             />
           ))}
         </div>
@@ -375,6 +417,7 @@ function GroupRow({
   onReschedule,
   onCancel,
   onPlace,
+  canPlace,
 }: {
   r: Row;
   st: AdminState;
@@ -387,6 +430,8 @@ function GroupRow({
   onReschedule: (a: Appointment) => void;
   onCancel: (a: Appointment) => void;
   onPlace: (r: Row) => void;
+  /** the week still has days ahead to put a session in */
+  canPlace: boolean;
 }) {
   const mins = st.settings.slot_minutes;
   const req = st.requests.find((x) => x.group_id === r.g.id && x.status === 'open');
@@ -495,10 +540,10 @@ function GroupRow({
           </Btn>
         </div>
       )}
-      {!r.session && r.fixed && !r.holiday && r.fixed.d + ' ' + r.fixed.t >= nowStamp && (r.state === 'cancelled' || (r.state === 'waiting' && !open)) && (
+      {!r.session && canPlace && (
         <div>
           <Btn size="sm" icon="plus" loading={busy === 'place'} onClick={() => onPlace(r)}>
-            排進固定時段
+            安排時間
           </Btn>
         </div>
       )}
@@ -543,6 +588,84 @@ function OtherTime({ start, onPick }: { start: string; onPick: (d: string, t: st
         </Btn>
       </div>
     </details>
+  );
+}
+
+/** Which PM, day and hour to put a group in; starts at its fixed hour. */
+function ArrangeForm({
+  title,
+  teachers,
+  days,
+  initial,
+  open,
+  close,
+}: {
+  title: string;
+  teachers: Array<{ id: number; name: string }>;
+  days: string[];
+  initial: { teacher: number; d: string; t: string };
+  open: boolean;
+  close: (v?: { teacher: number; d: string; t: string }) => void;
+}) {
+  const hours = Array.from({ length: 15 }, (_, i) => `${String(8 + i).padStart(2, '0')}:00`);
+  const [teacher, setTeacher] = useState(initial.teacher);
+  const [d, setD] = useState(initial.d);
+  const [t, setT] = useState(hours.includes(initial.t) ? initial.t : '10:00');
+  return (
+    <form
+      class="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        close({ teacher, d, t });
+      }}
+    >
+      <div class="stack tight">
+        <h2>{title}</h2>
+        <p class="small muted">
+          已經和業師說好的時間，直接排定。{open ? '這組截止前還可以補上題目和想問的問題，時間不會變' : '學生和業師會即時看到'}
+        </p>
+      </div>
+      <label class="field">
+        <span class="label">業師</span>
+        <select class="select" value={teacher} onChange={(e) => setTeacher(Number((e.target as HTMLSelectElement).value))} data-autofocus>
+          {teachers.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div class="row wrap top">
+        <label class="field grow">
+          <span class="label">日期</span>
+          <select class="select" value={d} onChange={(e) => setD((e.target as HTMLSelectElement).value)}>
+            {days.map((x) => (
+              <option key={x} value={x}>
+                {dayLabel(x)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label class="field grow">
+          <span class="label">開始時間</span>
+          <select class="select" value={t} onChange={(e) => setT((e.target as HTMLSelectElement).value)}>
+            {hours.map((x) => (
+              <option key={x} value={x}>
+                {x}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" onClick={() => close()}>
+          取消
+        </button>
+        <button type="submit" class="btn primary">
+          排定
+        </button>
+      </div>
+    </form>
   );
 }
 

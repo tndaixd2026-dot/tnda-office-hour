@@ -166,6 +166,8 @@ function Home({ st, setWeek, reload }: { st: StudentState; setWeek: (id: number)
   const next = upcoming[0];
   const req = st.request;
   const weekAppts = st.appointments.filter((a) => a.week_id === st.week_id);
+  // the admins put the group in an hour before it wrote what it wants to discuss
+  const placed = weekAppts.some((a) => a.status === 'confirmed');
   const firstBookable = st.weeks.find((w) => w.bookable && !w.status);
   const closed = (w: StudentWeek) => instant(w.deadline.slice(0, 10), w.deadline.slice(11), tz) <= now;
   const nextWeek = next ? st.weeks.find((w) => w.id === next.week_id) : undefined;
@@ -391,7 +393,23 @@ function Home({ st, setWeek, reload }: { st: StudentState; setWeek: (id: number)
               </div>
             )}
 
-            {!fixed ? (
+            {placed && req?.status !== 'open' ? (
+              <div class="stack">
+                <p class="title-m">助教幫你們排好了這個時間</p>
+                <p class="small muted">
+                  {week.bookable
+                    ? `請在 ${deadlineText(week.deadline)} 前補上題目、想問 PM 的問題、目前進度和雲端連結，業師可以先準備`
+                    : '時間有問題請在 Discord 告訴助教'}
+                </p>
+                {week.bookable && (
+                  <div>
+                    <Btn variant="primary" icon="edit" onClick={() => go(`book/${week.id}`)}>
+                      填寫內容
+                    </Btn>
+                  </div>
+                )}
+              </div>
+            ) : !fixed ? (
               <Empty icon="clock" title="還沒有固定時段">
                 助教設定好之後就能預約
               </Empty>

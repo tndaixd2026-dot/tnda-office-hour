@@ -6,7 +6,7 @@ import { go } from '../../app/router';
 import { useApp } from '../../app/session';
 import { local } from '../../app/store';
 import { dayOfWeek, deadlineText, sharedText, timeRange } from '../../lib/format';
-import { addDays, agoText, dayLabel, mdPad } from '../../lib/time';
+import { addDays, addMinutes, agoText, dayLabel, mdPad } from '../../lib/time';
 import { confirm } from '../../ui/dialog';
 import { RECORDING_NOTE } from '../../config';
 import { Icon } from '../../ui/icons';
@@ -187,6 +187,12 @@ export function Book({ st, weekId, reload }: { st: StudentState; weekId: number;
   }
 
   const day = dayOfWeek(week.start, fixed.dow);
+  // a session the admins already put somewhere (maybe not the fixed hour) stays where it is
+  const placed = st.appointments.find((a) => a.week_id === weekId && a.status === 'confirmed');
+  const slot = placed
+    ? { d: placed.d, t: placed.t, minutes: placed.minutes ?? mins, teacher: placed.teacher, room: placed.room }
+    : { d: day, t: fixed.t, minutes: mins, teacher: fixed.teacher, room: fixed.room };
+  const atFixed = !placed || (placed.d === day && placed.teacher === fixed.teacher && placed.t >= fixed.t && placed.t < addMinutes(fixed.t, mins));
   return (
     <main class="page">
       {head}
@@ -223,27 +229,29 @@ export function Book({ st, weekId, reload }: { st: StudentState; weekId: number;
             <span class="small muted">每組固定，每次 1 小時</span>
           </div>
           <div class="card pad-l stack">
-            <span class="eyebrow">你們的固定時段</span>
+            <span class="eyebrow">{atFixed ? '你們的固定時段' : booked ? '這週的時間' : '助教排好的時間'}</span>
             <p class="title-l">
-              {dayLabel(day)} <span class="mono">{timeRange(fixed.t, mins)}</span>
+              {dayLabel(slot.d)} <span class="mono">{timeRange(slot.t, slot.minutes)}</span>
             </p>
-            {sharedText(fixed.shared, mins) && <p class="small">{sharedText(fixed.shared, mins)}</p>}
+            {atFixed && sharedText(fixed.shared, mins) && <p class="small">{sharedText(fixed.shared, mins)}</p>}
             <div class="stack tight">
-              {fixed.teacher && (
+              {slot.teacher && (
                 <span class="row" style={{ gap: '8px' }}>
                   <Icon name="user" size={16} />
-                  {fixed.teacher}
+                  {slot.teacher}
                 </span>
               )}
-              {fixed.room && (
+              {slot.room && (
                 <span class="row" style={{ gap: '8px' }}>
                   <Icon name="pin" size={16} />
-                  <Place value={fixed.room} />
+                  <Place value={slot.room} />
                 </span>
               )}
             </div>
             <p class="small muted">
-              送出就直接排定，不用等助教排時間。{deadlineText(week.deadline)} 前都可以修改，或改成這週不約
+              {placed && !booked
+                ? `時間已經排定，送出內容不會改變時間。${deadlineText(week.deadline)} 前都可以修改`
+                : `送出就直接排定，不用等助教排時間。${deadlineText(week.deadline)} 前都可以修改，或改成這週不約`}
             </p>
           </div>
         </section>
